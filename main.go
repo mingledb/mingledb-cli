@@ -37,6 +37,7 @@ type session struct {
 	dbDir       string
 	displayPath string
 	tempDir     string // when set, DB is in-memory (temp dir); cleaned up on exit or .output/.open
+	outputMode  string // json, table, csv, line, list
 }
 
 // resolveDBPaths returns database path input and display path.
@@ -55,14 +56,14 @@ func main() {
 	var sess *session
 	if len(os.Args) > 1 {
 		dbDir, displayPath := resolveDBPaths(os.Args[1])
-		sess = &session{db: gomingleDB.New(dbDir), dbDir: dbDir, displayPath: displayPath}
+		sess = &session{db: gomingleDB.New(dbDir), dbDir: dbDir, displayPath: displayPath, outputMode: "json"}
 	} else {
 		tempDir, err := os.MkdirTemp("", "mgdb-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "mgdb: could not create in-memory DB:", err)
 			os.Exit(1)
 		}
-		sess = &session{db: gomingleDB.New(tempDir), dbDir: tempDir, displayPath: "(memory)", tempDir: tempDir}
+		sess = &session{db: gomingleDB.New(tempDir), dbDir: tempDir, displayPath: "(memory)", tempDir: tempDir, outputMode: "json"}
 	}
 	defer func() {
 		if sess != nil && sess.tempDir != "" {
@@ -73,9 +74,14 @@ func main() {
 	fmt.Fprintf(os.Stderr, "%smgdb %s%s\nType .help for commands.\n\n", accentColor, version, resetColor)
 
 	rl := readline.NewShell()
-	rl.Prompt.Primary(func() string { return accentColor + prompt + resetColor })
-	rl.Prompt.Secondary(func() string { return accentColor + contPrompt + resetColor })
-	_ = rl.Config.Set("history-autosuggest", true)
+    rl.Prompt.Primary(func() string { return accentColor + prompt + resetColor })
+    rl.Prompt.Secondary(func() string { return accentColor + contPrompt + resetColor })
+    _ = rl.Config.Set("history-autosuggest", true)
+	// Disable features that cause display distortion
+	_ = rl.Config.Set("history-autosuggest", false)
+	_ = rl.Config.Set("syntax-highlighting", false)
+	_ = rl.Config.Set("completions-on-trigger", false)
+	_ = rl.Config.Set("completion-menu", false)
 	rl.AcceptMultiline = func(line []rune) bool {
 		return isInputComplete(string(line))
 	}
@@ -100,6 +106,7 @@ func main() {
 		}
 		line = strings.TrimSpace(line)
 		if line == "" {
+			fmt.Println()
 			continue
 		}
 
@@ -117,10 +124,11 @@ func runCommand(sess *session, line string) (exit bool) {
 	}
 	// Data commands
 	if sess.db == nil {
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, "No database open. Use .open PATH")
 		return false
 	}
-	return runDataCommand(sess.db, line)
+	return runDataCommand(sess.db, sess, line)
 }
 
 func runDotCommand(sess *session, line string) (exit bool) {
@@ -147,6 +155,7 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		return false
 	case ".open":
 		if len(parts) < 2 {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: .open PATH  (PATH can be a directory or a .mgdb file)")
 			return false
 		}
@@ -163,26 +172,31 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		return false
 	case ".output":
 		if len(parts) < 2 {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: .output PATH  (directory or .mgdb path to save in-memory database)")
 			return false
 		}
 		if sess.tempDir == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Database is already on disk. Use .open to switch, or .output only applies to in-memory DB.")
 			return false
 		}
 		path := parts[1]
 		absPath, err := filepath.Abs(path)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "output path:", err)
 			return false
 		}
 		outDB := gomingleDB.New(absPath)
 		if err := os.MkdirAll(filepath.Dir(outDB.DBDir()), 0755); err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "output:", err)
 			return false
 		}
 		colls, err := db.ListCollections()
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "output:", err)
 			return false
 		}
@@ -192,11 +206,13 @@ func runDotCommand(sess *session, line string) (exit bool) {
 			}
 			docs, err := db.Find(col, map[string]interface{}{})
 			if err != nil {
+				fmt.Fprintln(os.Stderr)
 				fmt.Fprintln(os.Stderr, "output:", col, err)
 				return false
 			}
 			for _, doc := range docs {
 				if err := outDB.InsertOne(col, doc); err != nil {
+					fmt.Fprintln(os.Stderr)
 					fmt.Fprintln(os.Stderr, "output:", err)
 					return false
 				}
@@ -209,13 +225,15 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		sess.db = outDB
 		fmt.Fprintln(os.Stderr, "Saved to", absPath)
 		return false
-	case ".collections", ".tables":
+	case ".collections":
 		if db == nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "No database open. Use .open PATH")
 			return false
 		}
 		colls, err := db.ListCollections()
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "collections:", err)
 			return false
 		}
@@ -226,6 +244,7 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		return false
 	case ".schema":
 		if db == nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "No database open. Use .open PATH")
 			return false
 		}
@@ -243,6 +262,7 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		name := parts[1]
 		schema, ok := db.GetSchema(name)
 		if !ok {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "No schema for collection:", name)
 			return false
 		}
@@ -251,6 +271,7 @@ func runDotCommand(sess *session, line string) (exit bool) {
 		return false
 	case ".auth":
 		if db == nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "No database open. Use .open PATH")
 			return false
 		}
@@ -258,11 +279,18 @@ func runDotCommand(sess *session, line string) (exit bool) {
 	case ".system", ".sys":
 		cmdLine := strings.TrimSpace(strings.TrimPrefix(line, parts[0]))
 		if cmdLine == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: .system/.sys CMD [args...]")
 			return false
 		}
 		return runSystemCommand(cmdLine)
+	case ".mode":
+		return runMode(sess, parts)
+	case ".clear":
+		fmt.Print("\033[H\033[2J")
+		return false
 	default:
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintf(os.Stderr, "Unknown command: %s (use .help)\n", cmd)
 		return false
 	}
@@ -322,6 +350,7 @@ var authUser string
 
 func runAuth(db *gomingleDB.MingleDB, parts []string) bool {
 	if len(parts) < 2 {
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, "Usage: .auth register|login|logout|status [args]")
 		return false
 	}
@@ -329,20 +358,24 @@ func runAuth(db *gomingleDB.MingleDB, parts []string) bool {
 	switch sub {
 	case "register":
 		if len(parts) < 4 {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: .auth register USERNAME PASSWORD")
 			return false
 		}
 		if err := db.RegisterUser(parts[2], parts[3]); err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "register:", err)
 			return false
 		}
 		fmt.Fprintln(os.Stderr, "User registered.")
 	case "login":
 		if len(parts) < 4 {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: .auth login USERNAME PASSWORD")
 			return false
 		}
 		if err := db.Login(parts[2], parts[3]); err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "login:", err)
 			return false
 		}
@@ -361,15 +394,39 @@ func runAuth(db *gomingleDB.MingleDB, parts []string) bool {
 			fmt.Println("(not logged in)")
 		}
 	default:
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, "Usage: .auth register|login|logout|status [args]")
 	}
 	return false
 }
 
-func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
+var validModes = []string{"json", "table", "csv", "line", "list"}
+
+func runMode(sess *session, parts []string) bool {
+	if len(parts) < 2 {
+		fmt.Fprintln(os.Stderr)
+		fmt.Fprintf(os.Stderr, "Current mode: %s\n", sess.outputMode)
+		fmt.Fprintf(os.Stderr, "Valid modes: %s\n", strings.Join(validModes, ", "))
+		return false
+	}
+	mode := strings.ToLower(parts[1])
+	for _, m := range validModes {
+		if m == mode {
+			sess.outputMode = mode
+			fmt.Fprintln(os.Stderr, "Output mode:", mode)
+			return false
+		}
+	}
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintf(os.Stderr, "Invalid mode: %s. Valid modes: %s\n", mode, strings.Join(validModes, ", "))
+	return false
+}
+
+func runDataCommand(db *gomingleDB.MingleDB, sess *session, line string) (exit bool) {
 	cmd, rest := splitFirstWord(line)
 	cmd = strings.ToLower(cmd)
 	if rest == "" {
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, "Missing arguments. Use .help")
 		return false
 	}
@@ -378,15 +435,18 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 	case "insert":
 		col, jsonStr := splitCollectionAndJSON(rest)
 		if col == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: insert COLLECTION {json}")
 			return false
 		}
 		doc, err := parseJSON(jsonStr)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "insert json:", err)
 			return false
 		}
 		if err := db.InsertOne(col, doc); err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "insert:", err)
 			return false
 		}
@@ -394,6 +454,7 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 	case "find":
 		col, jsonStr := splitCollectionAndJSON(rest)
 		if col == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: find COLLECTION [filter json]")
 			return false
 		}
@@ -402,19 +463,22 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 			var err error
 			filter, err = parseJSONObject(jsonStr)
 			if err != nil {
+				fmt.Fprintln(os.Stderr)
 				fmt.Fprintln(os.Stderr, "find filter:", err)
 				return false
 			}
 		}
 		docs, err := db.Find(col, filter)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "find:", err)
 			return false
 		}
-		printDocs(docs)
+		printDocs(docs, sess.outputMode)
 	case "findone":
 		col, jsonStr := splitCollectionAndJSON(rest)
 		if col == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: findOne COLLECTION [filter json]")
 			return false
 		}
@@ -423,38 +487,45 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 			var err error
 			filter, err = parseJSONObject(jsonStr)
 			if err != nil {
+				fmt.Fprintln(os.Stderr)
 				fmt.Fprintln(os.Stderr, "findOne filter:", err)
 				return false
 			}
 		}
 		doc, err := db.FindOne(col, filter)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "findOne:", err)
 			return false
 		}
 		if doc == nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "(no document)")
 			return false
 		}
-		printDocs([]map[string]interface{}{doc})
+		printDocs([]map[string]interface{}{doc}, sess.outputMode)
 	case "update":
 		col, queryStr, updateStr := splitCollectionQueryUpdate(rest)
 		if col == "" || queryStr == "" || updateStr == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: update COLLECTION query_json update_json")
 			return false
 		}
 		query, err := parseJSONObject(queryStr)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "update query:", err)
 			return false
 		}
 		update, err := parseJSONObject(updateStr)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "update update:", err)
 			return false
 		}
 		ok, err := db.UpdateOne(col, query, update)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "update:", err)
 			return false
 		}
@@ -466,16 +537,19 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 	case "delete":
 		col, jsonStr := splitCollectionAndJSON(rest)
 		if col == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: delete COLLECTION query_json")
 			return false
 		}
 		query, err := parseJSONObject(jsonStr)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "delete query:", err)
 			return false
 		}
 		ok, err := db.DeleteOne(col, query)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "delete:", err)
 			return false
 		}
@@ -487,11 +561,13 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 	case "schema":
 		col, jsonStr := splitCollectionAndJSON(rest)
 		if col == "" || jsonStr == "" {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "Usage: schema COLLECTION schema_json")
 			return false
 		}
 		raw, err := parseJSON(jsonStr)
 		if err != nil {
+			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, "schema json:", err)
 			return false
 		}
@@ -516,6 +592,7 @@ func runDataCommand(db *gomingleDB.MingleDB, line string) (exit bool) {
 		db.DefineSchema(col, schema)
 		fmt.Fprintln(os.Stderr, "Schema defined for", col)
 	default:
+		fmt.Fprintln(os.Stderr)
 		fmt.Fprintf(os.Stderr, "Unknown command: %s (use .help)\n", cmd)
 	}
 	return false
@@ -734,7 +811,7 @@ func hasRequiredJSONObjects(s string, required int) bool {
 func buildCompleter(sess *session) func(line []rune, cursor int) readline.Completions {
 	dotCommands := []string{
 		".help", ".exit", ".quit", ".databases", ".open", ".collections",
-		".schema", ".auth", ".system", ".sys", ".output", ".tables",
+		".schema", ".auth", ".system", ".sys", ".output", ".mode", ".clear",
 	}
 	dataCommands := []string{"insert", "find", "findOne", "update", "delete", "schema"}
 	authCommands := []string{"register", "login", "logout", "status"}
@@ -829,18 +906,140 @@ func resolveRegexInFilter(m map[string]interface{}) {
 	}
 }
 
-func printDocs(docs []map[string]interface{}) {
-	for i, doc := range docs {
-		b, _ := json.MarshalIndent(doc, "  ", "  ")
-		if i > 0 {
-			fmt.Println("---")
-		}
-		fmt.Println(string(b))
+func printDocs(docs []map[string]interface{}, mode string) {
+	switch mode {
+	case "table":
+		printDocsTable(docs)
+	case "csv":
+		printDocsCSV(docs)
+	case "line":
+		printDocsLine(docs)
+	case "list":
+		printDocsList(docs)
+	default: // json
+		printDocsJSON(docs)
 	}
+	// Ensure terminal scrolls properly
+	fmt.Println()
+}
+
+func printDocsJSON(docs []map[string]interface{}) {
 	if len(docs) == 0 {
-		fmt.Println("(0 documents)")
-	} else {
-		fmt.Fprintf(os.Stderr, "(%d document(s))\n", len(docs))
+		return
+	}
+	// Output as JSON array
+	b, _ := json.MarshalIndent(docs, "", "  ")
+	fmt.Println(string(b))
+	fmt.Fprintf(os.Stderr, "(%d document(s))\n", len(docs))
+}
+
+func printDocsTable(docs []map[string]interface{}) {
+	if len(docs) == 0 {
+		return
+	}
+	// Get all unique keys
+	keys := make(map[string]bool)
+	for _, doc := range docs {
+		for k := range doc {
+			keys[k] = true
+		}
+	}
+	var cols []string
+	for k := range keys {
+		cols = append(cols, k)
+	}
+	sort.Strings(cols)
+
+	// Calculate column widths
+	widths := make(map[string]int)
+	for _, k := range cols {
+		widths[k] = len(k)
+	}
+	for _, doc := range docs {
+		for _, k := range cols {
+			v := ""
+			if doc[k] != nil {
+				v = fmt.Sprintf("%v", doc[k])
+			}
+			if len(v) > widths[k] {
+				widths[k] = len(v)
+			}
+		}
+	}
+
+	// Print header
+	for _, k := range cols {
+		fmt.Printf("%-*s  ", widths[k], k)
+	}
+	fmt.Println()
+	for _, k := range cols {
+		fmt.Print(strings.Repeat("-", widths[k]) + "  ")
+	}
+	fmt.Println()
+
+	// Print rows
+	for _, doc := range docs {
+		for _, k := range cols {
+			v := ""
+			if doc[k] != nil {
+				v = fmt.Sprintf("%v", doc[k])
+			}
+			fmt.Printf("%-*s  ", widths[k], v)
+		}
+		fmt.Println()
+	}
+	fmt.Fprintf(os.Stderr, "(%d document(s))\n", len(docs))
+}
+
+func printDocsCSV(docs []map[string]interface{}) {
+	if len(docs) == 0 {
+		return
+	}
+	// Get all unique keys
+	keys := make(map[string]bool)
+	for _, doc := range docs {
+		for k := range doc {
+			keys[k] = true
+		}
+	}
+	var cols []string
+	for k := range keys {
+		cols = append(cols, k)
+	}
+	sort.Strings(cols)
+
+	// Print header
+	fmt.Println(strings.Join(cols, ","))
+
+	// Print rows
+	for _, doc := range docs {
+		vals := make([]string, len(cols))
+		for i, k := range cols {
+			v := ""
+			if doc[k] != nil {
+				v = fmt.Sprintf("%v", doc[k])
+			}
+			vals[i] = v
+		}
+		fmt.Println(strings.Join(vals, ","))
+	}
+}
+
+func printDocsLine(docs []map[string]interface{}) {
+	for _, doc := range docs {
+		for k, v := range doc {
+			fmt.Printf("%s = %v\n", k, v)
+		}
+		fmt.Println()
+	}
+}
+
+func printDocsList(docs []map[string]interface{}) {
+	for i, doc := range docs {
+		fmt.Printf("Document %d:\n", i+1)
+		for k, v := range doc {
+			fmt.Printf("  %s: %v\n", k, v)
+		}
 	}
 }
 
@@ -853,7 +1052,6 @@ func buildHelpMessage() string {
   .databases         Show current database path
   .open PATH         Open database (PATH: directory or .mgdb file)
   .collections       List collection names
-  .tables            Alias for .collections
   .schema [NAME]     Show schema for collection (or list if no NAME)
   .auth register U P Register user U with password P
   .auth login U P    Log in as user U
@@ -861,6 +1059,8 @@ func buildHelpMessage() string {
   .auth status       Show logged-in user
   .system/.sys CMD   Run system command (e.g. .system ls -la)
   .output PATH       Save in-%smemory%s database to file
+  .mode [MODE]       Set output mode: json, table, csv, line, list
+  .clear             Clear the terminal screen
 
 %sData Commands%s %s(JSON docs / filters)%s
 %s  insert COLL DOC        e.g. insert users {"name":"Alice","age":30}
