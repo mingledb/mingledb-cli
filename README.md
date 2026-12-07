@@ -25,6 +25,16 @@ Connect to a `.mgdb` database file (or a directory that resolves to one file), r
 - In-memory mode with `.output` to save
 - Single binary distribution
 
+## When to use MingleDB CLI
+
+Choose MingleDB CLI when:
+- You need a lightweight, embedded database with no server required
+- You work with flexible/document-style data rather than strict relational tables
+- You need cross-language compatibility (create data in Node, read in Python or Go)
+- You need built-in authentication for single-user or offline scenarios
+- You want simple CRUD operations with MongoDB-style query operators
+- You need offline-first capabilities where data localness is critical
+
 ## Prerequisites
 
 - **Go 1.21+**
